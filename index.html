@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SurgiCount AI — Surgical Instrument Inventory Assistant</title>
+  <meta name="description" content="Educational browser-based computer vision prototype that counts separated surgical instruments with OpenCV.js (WebAssembly), stores inspections in IndexedDB and works offline.">
+  <meta name="theme-color" content="#0b2545">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="app-header">
+    <div class="brand">
+      <img src="icons/icon.svg" alt="" width="40" height="40">
+      <div>
+        <h1>SurgiCount <span>AI</span></h1>
+        <p>Surgical Instrument Inventory Assistant</p>
+      </div>
+    </div>
+    <ul class="status-list" aria-label="System status">
+      <li class="pill" id="status-opencv" data-state="loading" title="OpenCV.js WebAssembly runtime">
+        <span class="dot" aria-hidden="true"></span><span class="pill-label">OpenCV.js</span><span class="pill-value" id="status-opencv-text">Loading…</span>
+      </li>
+      <li class="pill" id="status-offline" data-state="loading" title="Service worker + Cache API readiness">
+        <span class="dot" aria-hidden="true"></span><span class="pill-label">Offline</span><span class="pill-value" id="status-offline-text">Checking…</span>
+      </li>
+      <li class="pill" id="status-network" data-state="ok" title="Browser network status">
+        <span class="dot" aria-hidden="true"></span><span class="pill-label">Network</span><span class="pill-value" id="status-network-text">Online</span>
+      </li>
+      <li class="pill" id="status-db" data-state="loading" title="IndexedDB storage">
+        <span class="dot" aria-hidden="true"></span><span class="pill-label">IndexedDB</span><span class="pill-value" id="status-db-text">Opening…</span>
+      </li>
+    </ul>
+  </header>
+
+  <div class="disclaimer" role="note">
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 2 1 21h22L12 2zm0 4.5L19.5 19h-15L12 6.5zM11 10v4h2v-4h-2zm0 6v2h2v-2h-2z"/></svg>
+    <p><strong>Educational computer vision prototype.</strong> Not a validated medical device and <strong>not a replacement for the manual surgical count</strong> required by your facility’s policy. It counts separated objects by their outlines; it does not identify instrument types. Use only images with <strong>no patient information</strong>.</p>
+  </div>
+
+  <section class="stats" aria-label="Dashboard statistics">
+    <div class="stat"><span class="stat-label">Saved inspections</span><span class="stat-value" id="stat-total">0</span></div>
+    <div class="stat"><span class="stat-label">Count matched</span><span class="stat-value ok" id="stat-matched">0</span></div>
+    <div class="stat"><span class="stat-label">Flagged for review</span><span class="stat-value warn" id="stat-flagged">0</span></div>
+    <div class="stat"><span class="stat-label">Avg. processing time</span><span class="stat-value" id="stat-avg">—</span></div>
+  </section>
+
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" id="tab-workspace" aria-controls="panel-workspace" aria-selected="true">Inspection workspace</button>
+    <button role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" tabindex="-1">Saved inspections <span class="badge" id="history-badge">0</span></button>
+    <button role="tab" id="tab-guide" aria-controls="panel-guide" aria-selected="false" tabindex="-1">Guide &amp; limitations</button>
+  </nav>
+
+  <main id="main">
+    <!-- ============================ WORKSPACE ============================ -->
+    <section id="panel-workspace" role="tabpanel" aria-labelledby="tab-workspace" class="workspace">
+      <aside class="controls">
+        <div class="card">
+          <h2><span class="step">1</span> Choose an image</h2>
+          <label class="dropzone" id="dropzone" for="file-input">
+            <input type="file" id="file-input" accept="image/*" class="visually-hidden">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="32" height="32"><path fill="currentColor" d="M19 7v2.99s-1.99.01-2 0V7h-3s.01-1.99 0-2h3V2h2v3h3v2h-3zm-3 4V8h-3V5H5c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-8h-3zM5 19l3-4 2 3 3-4 4 5H5z"/></svg>
+            <span><strong>Drop a photo here</strong> or click to browse</span>
+            <small>JPG, PNG or WebP · processed locally, never uploaded</small>
+          </label>
+          <p class="subhead">Or try a synthetic demo image</p>
+          <div class="demo-grid" id="demo-grid">
+            <button class="demo" data-src="demo/demo-a-5-objects.jpg" data-tray="DEMO A — Synthetic basic set" data-expected="5" data-name="demo-a-5-objects.jpg">
+              <img src="demo/demo-a-5-objects.jpg" alt="Synthetic demo A: 5 drawn instrument-like shapes on a teal drape" loading="lazy">
+              <span class="demo-tag">Synthetic</span>
+              <span class="demo-title">Demo A</span><span class="demo-sub">5 drawn objects · expected 5</span>
+            </button>
+            <button class="demo" data-src="demo/demo-b-8-objects.jpg" data-tray="DEMO B — Synthetic minor set" data-expected="8" data-name="demo-b-8-objects.jpg">
+              <img src="demo/demo-b-8-objects.jpg" alt="Synthetic demo B: 8 drawn instrument-like shapes on a teal drape" loading="lazy">
+              <span class="demo-tag">Synthetic</span>
+              <span class="demo-title">Demo B</span><span class="demo-sub">8 drawn objects · expected 8</span>
+            </button>
+            <button class="demo" data-src="demo/demo-c-12-objects.jpg" data-tray="DEMO C — Synthetic large set (discrepancy demo)" data-expected="13" data-name="demo-c-12-objects.jpg">
+              <img src="demo/demo-c-12-objects.jpg" alt="Synthetic demo C: 12 drawn instrument-like shapes on a teal drape" loading="lazy">
+              <span class="demo-tag">Synthetic</span>
+              <span class="demo-title">Demo C</span><span class="demo-sub">12 drawn objects · expected preset to 13</span>
+            </button>
+          </div>
+          <p class="hint">Demo images are computer-drawn, not photographs. Demo C’s expected count is deliberately preset to 13 so you can see how a discrepancy is flagged. Detection results are always computed live by OpenCV.js.</p>
+        </div>
+
+        <div class="card">
+          <h2><span class="step">2</span> Tray details</h2>
+          <div class="field">
+            <label for="tray-name">Tray / set name</label>
+            <input id="tray-name" type="text" maxlength="80" placeholder="e.g. Basic Ortho Tray 3" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="expected-count">Expected instrument count</label>
+            <input id="expected-count" type="number" min="0" max="500" step="1" inputmode="numeric" placeholder="e.g. 12">
+          </div>
+          <p class="hint">Do not enter patient names, MRNs or any other patient information.</p>
+        </div>
+
+        <div class="card">
+          <h2><span class="step">3</span> Detection settings</h2>
+          <div class="range-field">
+            <label for="canny-low">Canny low threshold <output id="canny-low-out" for="canny-low">50</output></label>
+            <input type="range" id="canny-low" min="0" max="255" step="1" value="50" aria-describedby="canny-help">
+          </div>
+          <div class="range-field">
+            <label for="canny-high">Canny high threshold <output id="canny-high-out" for="canny-high">150</output></label>
+            <input type="range" id="canny-high" min="0" max="255" step="1" value="150" aria-describedby="canny-help">
+          </div>
+          <p class="hint" id="canny-help">Lower thresholds keep more (weaker) edges but add noise; higher thresholds keep only strong edges. High must be ≥ low.</p>
+          <div class="range-field">
+            <label for="min-area">Minimum contour area (px²) <output id="min-area-out" for="min-area">1500</output></label>
+            <input type="range" id="min-area" min="0" max="20000" step="100" value="1500">
+          </div>
+          <details class="advanced">
+            <summary>Advanced pipeline settings</summary>
+            <div class="range-field">
+              <label for="blur-kernel">Gaussian blur kernel <output id="blur-kernel-out" for="blur-kernel">5</output></label>
+              <input type="range" id="blur-kernel" min="1" max="15" step="2" value="5">
+            </div>
+            <div class="range-field">
+              <label for="close-kernel">Edge-closing kernel <output id="close-kernel-out" for="close-kernel">7</output></label>
+              <input type="range" id="close-kernel" min="1" max="25" step="2" value="7">
+            </div>
+            <label class="check"><input type="checkbox" id="ignore-border" checked> Ignore contours touching the image border (tray walls, cropped items)</label>
+          </details>
+          <label class="check"><input type="checkbox" id="auto-run" checked> Re-run detection automatically when settings change</label>
+          <div class="button-row">
+            <button class="btn primary" id="run-btn" disabled>Run detection</button>
+            <button class="btn ghost" id="reset-settings-btn" type="button">Reset settings</button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="results">
+        <div class="card summary-card">
+          <div class="summary-grid">
+            <div class="metric"><span class="metric-label">Expected</span><span class="metric-value" id="m-expected">—</span></div>
+            <div class="metric"><span class="metric-label">Detected</span><span class="metric-value" id="m-detected">—</span></div>
+            <div class="metric"><span class="metric-label">Discrepancy</span><span class="metric-value" id="m-discrepancy">—</span></div>
+            <div class="metric"><span class="metric-label">Processing time</span><span class="metric-value" id="m-time">—</span><span class="metric-sub" id="m-time-sub"></span></div>
+          </div>
+          <div class="alert" id="result-alert" data-kind="idle" role="status" aria-live="polite">
+            <strong id="result-alert-title">No image processed yet.</strong>
+            <span id="result-alert-text">Choose a photo or a synthetic demo image to begin.</span>
+          </div>
+
+          <fieldset class="verify" id="verify-box" disabled>
+            <legend>Manual verification</legend>
+            <label class="check"><input type="checkbox" id="verify-check"> I performed / will perform a manual count to verify this result. Automated output is advisory only.</label>
+            <div class="field inline">
+              <label for="manual-count">Manual count (optional)</label>
+              <input id="manual-count" type="number" min="0" max="500" step="1" inputmode="numeric">
+            </div>
+            <div class="field">
+              <label for="notes">Notes (no patient information)</label>
+              <textarea id="notes" rows="2" maxlength="500" placeholder="e.g. Two instruments overlapping near top-left; re-photographed."></textarea>
+            </div>
+          </fieldset>
+
+          <div class="button-row">
+            <button class="btn primary" id="save-btn" disabled>Save inspection</button>
+            <button class="btn" id="download-btn" disabled>Download annotated image</button>
+            <button class="btn ghost danger" id="reset-workspace-btn">Reset workspace</button>
+          </div>
+          <p class="save-hint" id="save-hint" aria-live="polite"></p>
+        </div>
+
+        <div class="viewer-grid">
+          <figure class="card viewer">
+            <figcaption>Original image <span class="dim" id="orig-meta"></span></figcaption>
+            <div class="canvas-wrap" id="orig-wrap"><canvas id="canvas-original" aria-label="Original image"></canvas><p class="empty">No image loaded</p></div>
+          </figure>
+          <figure class="card viewer">
+            <figcaption>Edge detection preview <span class="dim">(cv.Canny)</span></figcaption>
+            <div class="canvas-wrap" id="edges-wrap"><canvas id="canvas-edges" aria-label="Canny edge map"></canvas><p class="empty">Edges appear after processing</p></div>
+          </figure>
+          <figure class="card viewer wide">
+            <figcaption>Annotated detection result <span class="dim" id="annot-meta"></span></figcaption>
+            <div class="canvas-wrap" id="annot-wrap"><canvas id="canvas-annotated" aria-label="Annotated detection result with numbered bounding boxes"></canvas><p class="empty">Numbered bounding boxes appear after processing</p></div>
+          </figure>
+        </div>
+
+        <details class="card diagnostics" id="diagnostics">
+          <summary>Pipeline diagnostics &amp; measured stage timings</summary>
+          <div class="diag-grid">
+            <table class="data-table" aria-label="Stage timings">
+              <thead><tr><th scope="col">Stage</th><th scope="col">OpenCV call</th><th scope="col" class="num">ms</th></tr></thead>
+              <tbody id="timing-body"><tr><td colspan="3" class="dim">Run detection to measure.</td></tr></tbody>
+            </table>
+            <dl class="diag-list" id="diag-list"><dt>Status</dt><dd>Waiting for first run.</dd></dl>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- ============================ HISTORY ============================ -->
+    <section id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
+      <div class="card toolbar">
+        <div>
+          <h2>Saved inspections</h2>
+          <p class="hint">Stored in this browser’s IndexedDB. Select two inspections to compare them. <span id="storage-estimate"></span></p>
+        </div>
+        <div class="button-row">
+          <button class="btn primary" id="compare-btn" disabled>Compare selected (0/2)</button>
+          <button class="btn" id="export-json-btn">Export JSON</button>
+          <button class="btn" id="export-csv-btn">Export CSV</button>
+          <label class="check small"><input type="checkbox" id="export-images"> Include images in JSON</label>
+          <button class="btn ghost danger" id="clear-all-btn">Delete all</button>
+        </div>
+      </div>
+
+      <div class="card compare" id="compare-panel" hidden>
+        <div class="compare-head">
+          <h2>Inspection comparison</h2>
+          <button class="btn ghost" id="compare-close">Close comparison</button>
+        </div>
+        <div class="compare-grid" id="compare-grid"></div>
+        <table class="data-table" id="compare-table"></table>
+      </div>
+
+      <div class="history-grid" id="history-grid" aria-live="polite"></div>
+      <p class="empty-state" id="history-empty">No saved inspections yet. Process an image in the workspace and click <strong>Save inspection</strong>.</p>
+    </section>
+
+    <!-- ============================ GUIDE ============================ -->
+    <section id="panel-guide" role="tabpanel" aria-labelledby="tab-guide" hidden>
+      <div class="guide-grid">
+        <article class="card prose">
+          <h2>How to use SurgiCount AI</h2>
+          <ol>
+            <li><strong>Lay instruments out separately</strong> on a plain, matte, contrasting background (a blue/green drape works well). Leave a visible gap between every item.</li>
+            <li><strong>Photograph from directly above</strong> with even lighting, minimal glare and the whole layout inside the frame.</li>
+            <li><strong>Load the image</strong> by dropping it on the upload area, browsing, or choosing a synthetic demo.</li>
+            <li><strong>Enter the tray name and expected count</strong> from the count sheet or tray list.</li>
+            <li><strong>Review the three views</strong>: original, Canny edge preview and the annotated result with numbered boxes.</li>
+            <li><strong>Tune the settings</strong> if needed: raise the minimum area to ignore specks; lower the Canny thresholds if faint instruments are missed; raise them if fabric texture creates false detections; increase edge-closing if one instrument is split into several boxes.</li>
+            <li><strong>Verify manually.</strong> Any discrepancy must be resolved by a manual count. Tick the verification box, optionally record the manual count, then save.</li>
+          </ol>
+          <h3>How the detection works</h3>
+          <p>All processing runs in your browser using OpenCV.js compiled to WebAssembly:</p>
+          <ol class="pipeline">
+            <li><code>cv.imread</code> reads the pixels into a <code>cv.Mat</code> (images over 1600 px are downscaled with <code>cv.resize</code>).</li>
+            <li><code>cv.cvtColor</code> converts RGBA → grayscale.</li>
+            <li><code>cv.GaussianBlur</code> suppresses fabric texture and noise.</li>
+            <li><code>cv.Canny</code> finds edges using your low/high thresholds.</li>
+            <li><code>cv.morphologyEx</code> (close) joins broken edge segments so each object has one outline.</li>
+            <li><code>cv.findContours</code> with <code>RETR_EXTERNAL</code> returns only <em>outermost</em> contours, so ring handles and internal details are not double-counted. Boxes fully inside another box are also suppressed.</li>
+            <li>Contours smaller than the minimum area (or touching the border, if enabled) are rejected; <code>cv.boundingRect</code> gives each survivor a numbered box.</li>
+            <li><code>cv.imshow</code> renders the edge map and annotated result; every <code>cv.Mat</code> is then freed with <code>.delete()</code>.</li>
+          </ol>
+        </article>
+
+        <article class="card prose">
+          <h2>Limitations &amp; safety</h2>
+          <ul>
+            <li><strong>Not a medical device.</strong> This is an educational prototype for CAI 2840. It has not been validated and must never replace the facility’s manual count procedure.</li>
+            <li><strong>Counts objects, not instrument types.</strong> It cannot tell a hemostat from a scissors, and it cannot confirm a specific instrument is present.</li>
+            <li><strong>Overlapping or touching instruments</strong> merge into one outline and are under-counted.</li>
+            <li><strong>Shadows, reflections and glare</strong> on polished steel can create extra edges, split one instrument into several boxes, or hide edges.</li>
+            <li><strong>Poor contrast</strong> (steel on a steel tray, white on white) can make instruments invisible to edge detection.</li>
+            <li><strong>Very small items</strong> (needles, blades, screws) may fall below the minimum area threshold; very large thresholds may hide real items.</li>
+            <li><strong>A matching count is not proof of a correct detection.</strong> With very low Canny thresholds and a minimum area of 0, Demo A still reports “5 detected” — but the boxes land on fabric-texture fragments, not the instruments. Always check that every numbered box surrounds exactly one instrument.</li>
+            <li><strong>Settings are image-dependent.</strong> Values tuned for one photo may not suit another; always review the annotated image.</li>
+            <li><strong>Privacy:</strong> images never leave this device. Do not photograph patient information, labels or faces.</li>
+            <li><strong>Local storage only:</strong> IndexedDB survives refreshes but can be cleared by the browser; export your data for a permanent record.</li>
+          </ul>
+        </article>
+
+        <article class="card prose">
+          <h2>Testing checklist (CAI 2840 masterclass)</h2>
+          <ol class="checklist">
+            <li><strong>Three photos:</strong> process Demo A, B and C (and your own photos). Record detected vs. expected.</li>
+            <li><strong>Change a threshold:</strong> move Canny low/high and minimum area; observe how the edge preview and count change.</li>
+            <li><strong>Save:</strong> save each inspection; watch the dashboard statistics update.</li>
+            <li><strong>Reload:</strong> refresh the page; open <em>Saved inspections</em> and reopen one — images, settings and counts return from IndexedDB.</li>
+            <li><strong>Compare:</strong> select two saved inspections (e.g. same image, different thresholds) and click <em>Compare</em>.</li>
+            <li><strong>Measure performance:</strong> note the total and per-stage milliseconds in <em>Pipeline diagnostics</em>; compare small vs. large images.</li>
+            <li><strong>Export:</strong> download JSON/CSV and an annotated PNG.</li>
+            <li><strong>Test offline:</strong> once the <em>Offline</em> pill shows “Ready”, switch DevTools → Network to <em>Offline</em> (or disconnect Wi-Fi) and reload. The app, OpenCV.js and saved inspections should still work.</li>
+          </ol>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <p>SurgiCount AI · Educational prototype for CAI 2840 Introduction to Computer Vision · Built with OpenCV.js 4.10 (WebAssembly), IndexedDB and a service worker · No server, no cloud, no API keys.</p>
+  </footer>
+
+  <div class="toast-region" id="toasts" aria-live="assertive" aria-atomic="false"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
